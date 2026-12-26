@@ -113,9 +113,22 @@
             }
         }
         try { await ctx().getCharacters?.(); } catch (e) { }
-        g.state = 'done';
+        g.state = 'done'; g.canDelete = !removeExtra;
         g.msg = `${ok} 段聊天、${lines} 条消息全部核对一致${removeExtra ? '，已合成一张卡' : ''}，时间 ${fmt(g.first)}`;
         draw(); toast(`「${g.title}」合并好了`, 'success');
+    }
+
+    // 只搬聊天之后，再删旧卡（聊天已经核对过，旧卡连同旧聊天文件一起删，省空间）
+    async function deleteOld(g) {
+        const olds = g.cards.filter(c => c.avatar !== g.keep);
+        if (!olds.length || !confirm(`删掉 ${olds.length} 张旧卡和它们的旧聊天文件？\n聊天已经搬进留下的卡并核对过。`)) return;
+        g.state = 'busy'; g.msg = '删旧卡中…'; draw();
+        let bad = 0;
+        for (const c of olds) { try { await post('/api/characters/delete', { avatar_url: c.avatar, delete_chats: true }); } catch (e) { bad++; } }
+        try { await ctx().getCharacters?.(); } catch (e) { }
+        g.cards = g.cards.filter(c => c.avatar === g.keep); g.canDelete = false;
+        g.state = 'done'; g.msg = bad ? `${bad} 张旧卡没删掉` : '旧卡已删，只剩一张';
+        draw(); toast(bad ? `${bad} 张旧卡没删掉` : `「${g.title}」旧卡已删`, bad ? 'error' : 'success');
     }
 
     /* ---------- 备份打包 ---------- */
@@ -200,6 +213,7 @@
             else if (a === 'keep' && g) { g.keep = b.dataset.av; draw(); }
             else if (a === 'merge' && g) { picking = -1; merge(g, true); }
             else if (a === 'move' && g) { picking = -1; merge(g, false); }
+            else if (a === 'del' && g) deleteOld(g);
             else if (a === 'export') exportOne(currentAvatar());
             else if (a === 'import') root.querySelector('.cm-file').click();
         });
@@ -217,7 +231,8 @@
         else list.innerHTML = groups.map((g, i) => {
             const total = g.cards.reduce((s, c) => s + c.chats.length, 0);
             const sub = g.msg || `${g.cards.length} 张卡 · ${total} 段聊天`;
-            const right = g.state === 'done' ? `<span class="cm-ok">${OK}</span>`
+            const right = g.state === 'done' && g.canDelete ? `<button type="button" class="cm-b ghost" data-act="del" data-i="${i}">删旧卡</button>`
+                : g.state === 'done' ? `<span class="cm-ok">${OK}</span>`
                 : g.state === 'busy' ? '<span class="cm-s">…</span>'
                 : `<button type="button" class="cm-b ${g.state === 'err' ? 'ghost' : ''}" data-act="pick" data-i="${i}">${g.state === 'err' ? '重试' : '合并'}</button>`;
             const more = picking === i ? `<div class="cm-pick"><div class="cm-tip">聊天都搬进选中的卡（默认最后导入的），时间改回第一次导入：${esc(fmt(g.first))}</div>
