@@ -1,5 +1,6 @@
 // 合并角色卡 · SillyTavern 前端扩展
-// 同一张角色卡导入了好几次？魔法棒 → 合并角色卡：把重复的卡合成一张，所有聊天记录都搬进这一张。
+// 同一张角色卡导入了好几次？魔法棒 → 合并角色卡：所有聊天记录都搬进「最后导入的那张」，
+// 这张卡的时间改回「第一次导入的时间」。
 // 每段聊天搬过去后都会读回来逐条核对，全对上才删多余的卡；有一段不对就一张都不删。
 // 还能把一张卡 + 全部聊天打成一个备份文件，换酒馆时一键导入。
 (() => {
@@ -15,6 +16,9 @@
     const BUNDLE = 'st-card-chat-bundle';
     const nameOf = c => String(c?.data?.name || c?.name || '').trim();
     const keyOf = c => nameOf(c).toLowerCase().replace(/\s+/g, ' ');
+    // 导入时间：卡里的 create_date，没有就用文件时间
+    const timeOf = c => { const t = Date.parse(c?.create_date || ''); return Number.isFinite(t) ? t : (Number(c?.date_added) || 0); };
+    const fmt = t => { if (!t) return ''; const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 
     /* ---------- 读写聊天 ---------- */
     async function listChats(avatar) {
@@ -64,13 +68,14 @@
                 if (!c?.avatar) continue;
                 const k = keyOf(c); if (!k) continue;
                 if (!map.has(k)) map.set(k, { key: k, title: nameOf(c), cards: [] });
-                map.get(k).cards.push({ avatar: c.avatar, chats: [] });
+                map.get(k).cards.push({ avatar: c.avatar, chats: [], t: timeOf(c) });
             }
             for (const g of map.values()) {
                 if (g.cards.length < 2) continue;
                 for (const card of g.cards) card.chats = await listChats(card.avatar);
-                g.cards.sort((a, b) => b.chats.length - a.chats.length);
-                g.keep = g.cards[0].avatar; g.state = 'wait'; g.msg = '';
+                g.cards.sort((a, b) => b.t - a.t); // 最后导入的排最前
+                g.keep = g.cards[0].avatar;          // 默认留最后导入的那张
+                g.first = Math.min(...g.cards.map(c => c.t).filter(Boolean)); // 第一次导入的时间 g.state = 'wait'; g.msg = '';
                 groups.push(g);
             }
             groups.sort((a, b) => a.title.localeCompare(b.title, 'zh'));
@@ -96,6 +101,11 @@
             }
         }
         if (bad) { g.state = 'err'; g.msg = `${bad} 段没对上，多余的卡没删，可以重试`; draw(); toast(`「${g.title}」有 ${bad} 段聊天没对上，已保留原卡`, 'error'); return; }
+        // 留下的卡，时间改回第一次导入的时间
+        if (g.first && Number.isFinite(g.first)) {
+            try { await post('/api/characters/merge-attributes', { avatar: g.keep, create_date: new Date(g.first).toISOString() }); }
+            catch (e) { console.warn('[合并角色卡] 改时间失败', e); }
+        }
         if (removeExtra) {
             for (const card of g.cards) {
                 if (card.avatar === g.keep) continue;
@@ -104,7 +114,7 @@
         }
         try { await ctx().getCharacters?.(); } catch (e) { }
         g.state = 'done';
-        g.msg = `${ok} 段聊天、${lines} 条消息全部核对一致${removeExtra ? '，已合成一张卡' : ''}`;
+        g.msg = `${ok} 段聊天、${lines} 条消息全部核对一致${removeExtra ? '，已合成一张卡' : ''}，时间 ${fmt(g.first)}`;
         draw(); toast(`「${g.title}」合并好了`, 'success');
     }
 
@@ -210,8 +220,8 @@
             const right = g.state === 'done' ? `<span class="cm-ok">${OK}</span>`
                 : g.state === 'busy' ? '<span class="cm-s">…</span>'
                 : `<button type="button" class="cm-b ${g.state === 'err' ? 'ghost' : ''}" data-act="pick" data-i="${i}">${g.state === 'err' ? '重试' : '合并'}</button>`;
-            const more = picking === i ? `<div class="cm-pick"><div class="cm-tip">留哪张卡（其它卡的聊天都搬进来）</div>
-${g.cards.map(c => `<div class="cm-opt ${c.avatar === g.keep ? 'on' : ''}" data-act="keep" data-i="${i}" data-av="${esc(c.avatar)}"><span class="cm-dot"></span><span class="cm-ot">${esc(c.avatar)}</span><span class="cm-oc">${c.chats.length} 段</span></div>`).join('')}
+            const more = picking === i ? `<div class="cm-pick"><div class="cm-tip">聊天都搬进选中的卡（默认最后导入的），时间改回第一次导入：${esc(fmt(g.first))}</div>
+${g.cards.map(c => `<div class="cm-opt ${c.avatar === g.keep ? 'on' : ''}" data-act="keep" data-i="${i}" data-av="${esc(c.avatar)}"><span class="cm-dot"></span><span class="cm-ot">${esc(fmt(c.t) || c.avatar)}${c === g.cards[0] ? ' · 最后导入' : ''}</span><span class="cm-oc">${c.chats.length} 段</span></div>`).join('')}
 <div class="cm-btns"><button type="button" class="cm-sec" data-act="move" data-i="${i}">只搬聊天</button><button type="button" class="cm-main" data-act="merge" data-i="${i}">合成一张卡</button></div></div>` : '';
             return `<div class="cm-row s-${g.state}"><div class="cm-t"><div class="cm-ti">${esc(g.title)}</div><div class="cm-sub">${esc(sub)}</div></div>${right}</div>${more}`;
         }).join('');
