@@ -1,0 +1,7 @@
+#ccm_panel .ccm-row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:4px 0; }
+#ccm_panel .ccm-group { border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:6px 8px; margin:6px 0; }
+#ccm_panel .ccm-group b { font-size:1.05em; }
+#ccm_panel .ccm-card { font-size:0.9em; opacity:0.9; margin-left:8px; }
+#ccm_panel .ccm-log { max-height:220px; overflow:auto; font-family:monospace; font-size:0.8em; white-space:pre-wrap; background:var(--black30a); border-radius:6px; padding:6px; margin-top:6px; }
+#ccm_panel .ccm-ok { color:#4caf50; } #ccm_panel .ccm-bad { color:#f44336; }
+#ccm_panel select { max-width:100%; }

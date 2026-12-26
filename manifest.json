@@ -1,0 +1,12 @@
+{
+    "display_name": "角色卡聊天合并 & 打包 (Card Chat Merger)",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "chaiyawen978-dev",
+    "version": "1.0.0",
+    "homePage": "https://github.com/chaiyawen978-dev/st-card-merger",
+    "auto_update": true
+}
