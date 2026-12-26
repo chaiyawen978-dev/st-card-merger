@@ -1,7 +1,47 @@
-#ccm_panel .ccm-row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:4px 0; }
-#ccm_panel .ccm-group { border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:6px 8px; margin:6px 0; }
-#ccm_panel .ccm-group b { font-size:1.05em; }
-#ccm_panel .ccm-card { font-size:0.9em; opacity:0.9; margin-left:8px; }
-#ccm_panel .ccm-log { max-height:220px; overflow:auto; font-family:monospace; font-size:0.8em; white-space:pre-wrap; background:var(--black30a); border-radius:6px; padding:6px; margin-top:6px; }
-#ccm_panel .ccm-ok { color:#4caf50; } #ccm_panel .ccm-bad { color:#f44336; }
-#ccm_panel select { max-width:100%; }
+/* 合并角色卡 · 白色简约底部页（#cm_root 下全部带 !important，别的美化盖不过来） */
+#cm_root,#cm_root *{box-sizing:border-box!important;margin:0!important;padding:0!important;border:0 solid transparent!important;border-radius:0!important;
+ background-image:none!important;background-color:transparent!important;box-shadow:none!important;text-shadow:none!important;filter:none!important;
+ backdrop-filter:none!important;-webkit-backdrop-filter:none!important;outline:0!important;color:inherit!important;font-family:inherit!important;
+ letter-spacing:0!important;text-transform:none!important;text-decoration:none!important;text-indent:0!important;-webkit-tap-highlight-color:transparent!important;opacity:1!important}
+#cm_root *::before,#cm_root *::after{content:none!important}
+#cm_root svg{display:block!important;fill:none!important;stroke:currentColor!important;stroke-width:1.8!important;stroke-linecap:round!important;stroke-linejoin:round!important}
+#cm_root button{-webkit-appearance:none!important;appearance:none!important;cursor:pointer!important;font-size:15px!important}
+#cm_root{position:fixed!important;inset:0!important;z-index:2147483000!important;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue","Microsoft YaHei",sans-serif!important;font-size:15px!important;line-height:1.4!important;color:#1f1f1f!important}
+#cm_root .cm-mask{position:absolute!important;inset:0!important;background-color:rgba(0,0,0,.28)!important;opacity:0!important;transition:opacity .15s!important}
+#cm_root.in .cm-mask{opacity:1!important}
+#cm_root .cm-sheet{position:absolute!important;left:0!important;right:0!important;bottom:0!important;margin:0 auto!important;width:100%!important;max-width:560px!important;
+ max-height:82dvh!important;display:flex!important;flex-direction:column!important;background-color:#fff!important;border-radius:16px 16px 0 0!important;
+ padding:0 0 env(safe-area-inset-bottom)!important;opacity:0!important;transition:opacity .15s!important}
+#cm_root.in .cm-sheet{opacity:1!important}
+#cm_root .cm-grab{flex:none!important;height:20px!important;display:flex!important;align-items:center!important;justify-content:center!important}
+#cm_root .cm-grab::after{content:""!important;display:block!important;width:36px!important;height:4px!important;border-radius:2px!important;background-color:#e3e3e3!important}
+#cm_root .cm-hd{flex:none!important;display:flex!important;align-items:center!important;gap:8px!important;padding:2px 12px 8px 20px!important}
+#cm_root .cm-name{font-size:17px!important;font-weight:600!important;color:#111!important}
+#cm_root .cm-n{flex:1 1 auto!important;font-size:13px!important;color:#a0a0a0!important}
+#cm_root .cm-x{width:32px!important;height:32px!important;border-radius:50%!important;display:flex!important;align-items:center!important;justify-content:center!important;color:#8a8a8a!important}
+#cm_root .cm-list{flex:1 1 auto!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;overscroll-behavior:contain!important;scrollbar-width:none!important;min-height:120px!important}
+#cm_root .cm-list::-webkit-scrollbar{display:none!important}
+#cm_root .cm-row{position:relative!important;display:flex!important;align-items:center!important;gap:12px!important;min-height:56px!important;padding:10px 16px 10px 20px!important}
+#cm_root .cm-row::after{content:""!important;position:absolute!important;left:20px!important;right:0!important;bottom:0!important;height:.5px!important;background-color:#ededed!important}
+#cm_root .cm-t{flex:1 1 auto!important;min-width:0!important}
+#cm_root .cm-ti{font-size:15px!important;color:#1f1f1f!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+#cm_root .cm-sub{font-size:12px!important;color:#a8a8a8!important;margin-top:2px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+#cm_root .s-err .cm-sub{color:#d4473d!important}
+#cm_root .s-done .cm-sub{color:#1f1f1f!important}
+#cm_root .cm-s{flex:none!important;font-size:13px!important;color:#a8a8a8!important}
+#cm_root .cm-ok{flex:none!important;color:#111!important}
+#cm_root .cm-b{flex:none!important;height:30px!important;padding:0 14px!important;border-radius:15px!important;background-color:#111!important;color:#fff!important;font-size:13px!important;font-weight:600!important}
+#cm_root .cm-b.ghost{background-color:#f4f4f5!important;color:#1f1f1f!important}
+#cm_root .cm-pick{padding:4px 16px 12px 20px!important;background-color:#fafafa!important;border-bottom:.5px solid #ededed!important}
+#cm_root .cm-tip{font-size:12px!important;color:#a0a0a0!important;padding:6px 0!important}
+#cm_root .cm-opt{display:flex!important;align-items:center!important;gap:10px!important;min-height:40px!important;cursor:pointer!important}
+#cm_root .cm-dot{flex:none!important;width:18px!important;height:18px!important;border-radius:50%!important;border:1.5px solid #cfcfcf!important}
+#cm_root .cm-opt.on .cm-dot{border:5px solid #111!important}
+#cm_root .cm-ot{flex:1 1 auto!important;min-width:0!important;font-size:14px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+#cm_root .cm-oc{flex:none!important;font-size:12px!important;color:#a8a8a8!important}
+#cm_root .cm-btns{display:flex!important;gap:10px!important;padding-top:8px!important}
+#cm_root .cm-empty{padding:40px 0!important;text-align:center!important;font-size:14px!important;color:#b0b0b0!important}
+#cm_root .cm-foot{flex:none!important;display:flex!important;gap:8px!important;padding:10px 16px 14px!important;border-top:.5px solid #ededed!important}
+#cm_root .cm-main,#cm_root .cm-sec{flex:1 1 0!important;height:44px!important;border-radius:12px!important;font-size:14px!important;font-weight:600!important;white-space:nowrap!important}
+#cm_root .cm-main{background-color:#111!important;color:#fff!important}
+#cm_root .cm-sec{background-color:#f4f4f5!important;color:#1f1f1f!important}

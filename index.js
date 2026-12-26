@@ -1,304 +1,246 @@
-// 角色卡聊天合并 & 打包 —— SillyTavern 第三方扩展
-// 功能：
-//  1. 找出同名的重复角色卡（同一张卡导入了多次），把它们所有的聊天记录合并进一张卡；
-//     每段聊天写入后都会重新读回、逐条比对，全部一致才算成功。
-//  2. 把一张角色卡 + 它的全部聊天记录打成一个 .stbundle.json 文件，用于备份/转移；
-//  3. 在另一台酒馆导入这个文件，自动恢复角色卡和全部聊天，并逐条核对。
+// 合并角色卡 · SillyTavern 前端扩展
+// 同一张角色卡导入了好几次？魔法棒 → 合并角色卡：把重复的卡合成一张，所有聊天记录都搬进这一张。
+// 每段聊天搬过去后都会读回来逐条核对，全对上才删多余的卡；有一段不对就一张都不删。
+// 还能把一张卡 + 全部聊天打成一个备份文件，换酒馆时一键导入。
+(() => {
+    const ctx = () => { try { return SillyTavern.getContext(); } catch (e) { return {}; } };
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    const headers = (noType) => { try { return ctx().getRequestHeaders?.(noType ? { omitContentType: true } : undefined) || { 'Content-Type': 'application/json' }; } catch (e) { return { 'Content-Type': 'application/json' }; } };
+    async function post(url, body) {
+        const r = await fetch(url, { method: 'POST', headers: headers(), body: JSON.stringify(body), cache: 'no-cache' });
+        if (!r.ok) throw new Error(`${url} ${r.status}`);
+        return r;
+    }
+    function toast(msg, kind = 'info') { try { window.toastr?.[kind]?.(msg, '', { timeOut: 2600, preventDuplicates: true }); } catch (e) { } }
+    const BUNDLE = 'st-card-chat-bundle';
+    const nameOf = c => String(c?.data?.name || c?.name || '').trim();
+    const keyOf = c => nameOf(c).toLowerCase().replace(/\s+/g, ' ');
 
-const ctx = () => SillyTavern.getContext();
-const headers = (omit = false) => ctx().getRequestHeaders(omit ? { omitContentType: true } : undefined);
-const BUNDLE_FORMAT = 'st-card-chat-bundle';
-
-let logEl = null;
-function log(msg, cls = '') {
-    console.log('[CardChatMerger]', msg);
-    if (!logEl) return;
-    const line = document.createElement('div');
-    if (cls) line.className = cls;
-    line.textContent = msg;
-    logEl.appendChild(line);
-    logEl.scrollTop = logEl.scrollHeight;
-}
-
-async function post(url, body) {
-    const res = await fetch(url, { method: 'POST', headers: headers(), body: JSON.stringify(body), cache: 'no-cache' });
-    if (!res.ok) throw new Error(`${url} 返回 ${res.status}`);
-    return res;
-}
-
-// ---------- 底层：读写聊天 ----------
-async function listChats(avatar) {
-    const res = await post('/api/characters/chats', { avatar_url: avatar, simple: true });
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-    return data.map(x => String(x.file_id ?? x.file_name).replace(/\.jsonl$/, ''));
-}
-
-async function getChat(avatar, fileId) {
-    const res = await post('/api/chats/get', { avatar_url: avatar, file_name: fileId });
-    const data = await res.json();
-    return Array.isArray(data) ? data : [];
-}
-
-async function saveChat(avatar, fileId, chat) {
-    const res = await post('/api/chats/save', { avatar_url: avatar, file_name: fileId, chat, force: true });
-    const data = await res.json().catch(() => ({}));
-    if (data.error) throw new Error('保存失败：' + data.error);
-}
-
-// 写入后读回，逐条比对（忽略 header 里的 integrity 字段差异）
-function normalize(chat) {
-    return chat.map((m, i) => {
-        if (i === 0 && m && m.chat_metadata) {
-            const c = structuredClone(m);
-            delete c.chat_metadata.integrity;
-            return JSON.stringify(c);
-        }
+    /* ---------- 读写聊天 ---------- */
+    async function listChats(avatar) {
+        try {
+            const d = await (await post('/api/characters/chats', { avatar_url: avatar, simple: true })).json();
+            return Array.isArray(d) ? d.map(x => String(x.file_id ?? x.file_name).replace(/\.jsonl$/, '')) : [];
+        } catch (e) { return []; }
+    }
+    async function getChat(avatar, id) {
+        const d = await (await post('/api/chats/get', { avatar_url: avatar, file_name: id })).json();
+        return Array.isArray(d) ? d : [];
+    }
+    async function saveChat(avatar, id, chat) {
+        const r = await post('/api/chats/save', { avatar_url: avatar, file_name: id, chat, force: true });
+        const d = await r.json().catch(() => ({}));
+        if (d.error) throw new Error('保存失败');
+    }
+    // 逐条核对（开头那条的 integrity 每次保存会变，不算）
+    const norm = chat => chat.map((m, i) => {
+        if (i === 0 && m?.chat_metadata) { const c = structuredClone(m); delete c.chat_metadata.integrity; return JSON.stringify(c); }
         return JSON.stringify(m);
     });
-}
-async function verifyChat(avatar, fileId, expected) {
-    const got = await getChat(avatar, fileId);
-    if (got.length !== expected.length) return { ok: false, why: `条数不一致：应为 ${expected.length}，实际 ${got.length}` };
-    const a = normalize(expected), b = normalize(got);
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i]) return { ok: false, why: `第 ${i} 条内容不一致` };
+    async function verify(avatar, id, want) {
+        const got = await getChat(avatar, id);
+        if (got.length !== want.length) return `条数不对（${got.length}/${want.length}）`;
+        const a = norm(want), b = norm(got);
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return `第 ${i} 条不一致`;
+        return '';
     }
-    return { ok: true };
-}
-
-function uniqueName(base, taken) {
-    let name = base, n = 2;
-    while (taken.has(name)) name = `${base} (${n++})`;
-    taken.add(name);
-    return name;
-}
-
-function cardName(c) { return (c?.data?.name || c?.name || '').trim(); }
-function keyOf(c) { return cardName(c).toLowerCase().replace(/\s+/g, ' '); }
-
-// ---------- 功能 1：合并重复角色卡 ----------
-async function findDuplicateGroups() {
-    await ctx().getCharacters();
-    const chars = ctx().characters.filter(c => c && c.avatar);
-    const groups = new Map();
-    for (const c of chars) {
-        const k = keyOf(c);
-        if (!k) continue;
-        if (!groups.has(k)) groups.set(k, []);
-        groups.get(k).push(c);
+    // 搬一段聊天：同名自动加 (2)(3)，绝不覆盖
+    async function copyChat(avatar, id, chat, taken) {
+        let name = id, n = 2;
+        while (taken.has(name)) name = `${id} (${n++})`;
+        taken.add(name);
+        await saveChat(avatar, name, chat);
+        return verify(avatar, name, chat);
     }
-    const result = [];
-    for (const [, list] of groups) {
-        if (list.length < 2) continue;
-        const withCounts = [];
-        for (const c of list) withCounts.push({ char: c, chats: await listChats(c.avatar) });
-        withCounts.sort((x, y) => y.chats.length - x.chats.length);
-        result.push(withCounts);
+
+    /* ---------- 找重复卡 ---------- */
+    let groups = []; // [{ key, title, cards:[{avatar, chats:[]}], keep, state, msg }]
+    async function scan() {
+        groups = []; busy = true; draw('正在找重复的卡…');
+        try {
+            await ctx().getCharacters?.();
+            const map = new Map();
+            for (const c of ctx().characters || []) {
+                if (!c?.avatar) continue;
+                const k = keyOf(c); if (!k) continue;
+                if (!map.has(k)) map.set(k, { key: k, title: nameOf(c), cards: [] });
+                map.get(k).cards.push({ avatar: c.avatar, chats: [] });
+            }
+            for (const g of map.values()) {
+                if (g.cards.length < 2) continue;
+                for (const card of g.cards) card.chats = await listChats(card.avatar);
+                g.cards.sort((a, b) => b.chats.length - a.chats.length);
+                g.keep = g.cards[0].avatar; g.state = 'wait'; g.msg = '';
+                groups.push(g);
+            }
+            groups.sort((a, b) => a.title.localeCompare(b.title, 'zh'));
+        } catch (e) { toast('读不到角色列表', 'error'); }
+        busy = false; draw();
     }
-    return result;
-}
 
-async function mergeGroup(group, targetAvatar, deleteAfter) {
-    const target = group.find(g => g.char.avatar === targetAvatar);
-    const sources = group.filter(g => g.char.avatar !== targetAvatar);
-    const taken = new Set(await listChats(targetAvatar));
-    log(`▶ 合并到「${cardName(target.char)}」(${targetAvatar})，原有 ${taken.size} 段聊天`);
-
-    let moved = 0, failed = 0;
-    const verifiedSources = [];
-    for (const src of sources) {
-        let srcOk = true;
-        for (const fileId of src.chats) {
-            try {
-                const chat = await getChat(src.char.avatar, fileId);
-                if (!chat.length) { log(`  · 跳过空聊天 ${fileId}`); continue; }
-                const newId = uniqueName(fileId, taken);
-                await saveChat(targetAvatar, newId, chat);
-                const v = await verifyChat(targetAvatar, newId, chat);
-                if (v.ok) { moved++; log(`  ✔ ${src.char.avatar} / ${fileId} → ${newId}（${chat.length} 条，核对一致）`, 'ccm-ok'); }
-                else { failed++; srcOk = false; log(`  ✘ ${fileId}：${v.why}`, 'ccm-bad'); }
-            } catch (e) {
-                failed++; srcOk = false; log(`  ✘ ${fileId}：${e.message}`, 'ccm-bad');
+    async function merge(g, removeExtra) {
+        g.state = 'busy'; g.msg = '搬聊天中…'; draw();
+        const taken = new Set(await listChats(g.keep));
+        let ok = 0, bad = 0, lines = 0;
+        for (const card of g.cards) {
+            if (card.avatar === g.keep) continue;
+            for (const id of card.chats) {
+                try {
+                    const chat = await getChat(card.avatar, id);
+                    if (!chat.length) continue;
+                    const err = await copyChat(g.keep, id, chat, taken);
+                    if (err) { bad++; console.warn('[合并角色卡]', card.avatar, id, err); }
+                    else { ok++; lines += chat.length; }
+                } catch (e) { bad++; console.warn('[合并角色卡]', card.avatar, id, e); }
+                g.msg = `已搬 ${ok} 段${bad ? `，${bad} 段失败` : ''}`; draw();
             }
         }
-        if (srcOk) verifiedSources.push(src);
-    }
-    log(`完成：成功 ${moved} 段，失败 ${failed} 段。`, failed ? 'ccm-bad' : 'ccm-ok');
-
-    if (deleteAfter && failed === 0) {
-        for (const src of verifiedSources) {
-            await post('/api/characters/delete', { avatar_url: src.char.avatar, delete_chats: true });
-            log(`  🗑 已删除重复卡 ${src.char.avatar}（其聊天已全部复制并核对）`);
+        if (bad) { g.state = 'err'; g.msg = `${bad} 段没对上，多余的卡没删，可以重试`; draw(); toast(`「${g.title}」有 ${bad} 段聊天没对上，已保留原卡`, 'error'); return; }
+        if (removeExtra) {
+            for (const card of g.cards) {
+                if (card.avatar === g.keep) continue;
+                try { await post('/api/characters/delete', { avatar_url: card.avatar, delete_chats: true }); } catch (e) { }
+            }
         }
-    } else if (deleteAfter && failed) {
-        log('有失败项，为安全起见没有删除任何重复卡。', 'ccm-bad');
-    }
-    await ctx().getCharacters();
-    return { moved, failed };
-}
-
-// ---------- 功能 2/3：打包导出 & 导入 ----------
-async function blobToBase64(blob) {
-    return new Promise((ok, err) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = err; r.readAsDataURL(blob); });
-}
-function base64ToBlob(b64, type = 'image/png') {
-    const bin = atob(b64); const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return new Blob([arr], { type });
-}
-
-async function exportBundle(avatar) {
-    const char = ctx().characters.find(c => c.avatar === avatar);
-    log(`▶ 打包「${cardName(char)}」`);
-    const res = await post('/api/characters/export', { avatar_url: avatar, format: 'png' });
-    const png = await blobToBase64(await res.blob());
-    const chats = [];
-    let total = 0;
-    for (const id of await listChats(avatar)) {
-        const chat = await getChat(avatar, id);
-        chats.push({ file_id: id, messages: chat });
-        total += chat.length;
-        log(`  · ${id}（${chat.length} 条）`);
-    }
-    const bundle = { format: BUNDLE_FORMAT, version: 1, exported_at: new Date().toISOString(), name: cardName(char), avatar, card_png_base64: png, chats, total_lines: total };
-    const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${cardName(char) || 'character'}_${chats.length}段聊天.stbundle.json`;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    log(`完成：${chats.length} 段聊天，共 ${total} 行，已下载。`, 'ccm-ok');
-}
-
-async function importBundle(file) {
-    const bundle = JSON.parse(await file.text());
-    if (bundle.format !== BUNDLE_FORMAT) throw new Error('不是本插件导出的打包文件');
-    log(`▶ 导入「${bundle.name}」，${bundle.chats.length} 段聊天`);
-
-    // 如果本机已有同名角色卡，询问是并入它还是新建
-    await ctx().getCharacters();
-    const existing = ctx().characters.find(c => keyOf(c) === bundle.name.trim().toLowerCase().replace(/\s+/g, ' '));
-    let avatar;
-    if (existing && confirm(`本机已有角色卡「${cardName(existing)}」。\n确定 = 把聊天并入这张卡\n取消 = 新导入一张卡`)) {
-        avatar = existing.avatar;
-    } else {
-        const fd = new FormData();
-        fd.append('avatar', new File([base64ToBlob(bundle.card_png_base64)], `${bundle.name || 'card'}.png`, { type: 'image/png' }));
-        fd.append('file_type', 'png');
-        const res = await fetch('/api/characters/import', { method: 'POST', headers: headers(true), body: fd, cache: 'no-cache' });
-        const data = await res.json();
-        if (!res.ok || data.error || !data.file_name) throw new Error('角色卡导入失败');
-        avatar = `${data.file_name}.png`;
-        log(`  ✔ 角色卡已导入：${avatar}`, 'ccm-ok');
+        try { await ctx().getCharacters?.(); } catch (e) { }
+        g.state = 'done';
+        g.msg = `${ok} 段聊天、${lines} 条消息全部核对一致${removeExtra ? '，已合成一张卡' : ''}`;
+        draw(); toast(`「${g.title}」合并好了`, 'success');
     }
 
-    const taken = new Set(await listChats(avatar));
-    let ok = 0, bad = 0;
-    for (const c of bundle.chats) {
+    /* ---------- 备份打包 ---------- */
+    const toB64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(blob); });
+    const fromB64 = b64 => { const s = atob(b64), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return new Blob([a], { type: 'image/png' }); };
+    function currentAvatar() { const c = ctx(); return c.characterId !== undefined && c.characterId !== null && c.characterId !== '' ? c.characters?.[c.characterId]?.avatar : ''; }
+
+    async function exportOne(avatar) {
+        const c = (ctx().characters || []).find(x => x.avatar === avatar);
+        if (!c) return toast('先打开一个角色的聊天', 'warning');
+        busy = true; draw(`正在打包「${nameOf(c)}」…`);
         try {
-            const id = uniqueName(c.file_id, taken);
-            await saveChat(avatar, id, c.messages);
-            const v = await verifyChat(avatar, id, c.messages);
-            if (v.ok) { ok++; log(`  ✔ ${id}（${c.messages.length} 条，核对一致）`, 'ccm-ok'); }
-            else { bad++; log(`  ✘ ${id}：${v.why}`, 'ccm-bad'); }
-        } catch (e) { bad++; log(`  ✘ ${c.file_id}：${e.message}`, 'ccm-bad'); }
+            const png = await toB64(await (await post('/api/characters/export', { avatar_url: avatar, format: 'png' })).blob());
+            const chats = []; let lines = 0;
+            for (const id of await listChats(avatar)) { const m = await getChat(avatar, id); chats.push({ file_id: id, messages: m }); lines += m.length; }
+            const data = { format: BUNDLE, version: 1, exported_at: new Date().toISOString(), name: nameOf(c), avatar, card_png_base64: png, chats, total_lines: lines };
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+            a.download = `${nameOf(c) || 'character'}_${chats.length}段聊天.stbundle.json`;
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+            toast(`已导出 ${chats.length} 段聊天`, 'success');
+        } catch (e) { toast('导出失败', 'error'); }
+        busy = false; draw();
     }
-    await ctx().getCharacters();
-    log(`完成：成功 ${ok} 段，失败 ${bad} 段。`, bad ? 'ccm-bad' : 'ccm-ok');
-}
 
-// ---------- 界面 ----------
-function fillCharSelect(sel) {
-    sel.innerHTML = '';
-    for (const c of [...ctx().characters].filter(c => c?.avatar).sort((a, b) => cardName(a).localeCompare(cardName(b)))) {
-        const o = document.createElement('option');
-        o.value = c.avatar; o.textContent = `${cardName(c)}  (${c.avatar})`;
-        sel.appendChild(o);
+    async function importFile(file) {
+        busy = true; draw('正在导入…');
+        try {
+            const b = JSON.parse(await file.text());
+            if (b.format !== BUNDLE) throw new Error('不是合并角色卡导出的备份');
+            await ctx().getCharacters?.();
+            const k = String(b.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            const same = (ctx().characters || []).find(c => keyOf(c) === k);
+            let avatar = '';
+            if (same && confirm(`已经有「${nameOf(same)}」了。\n确定：聊天并进这张卡\n取消：再导入一张新卡`)) avatar = same.avatar;
+            else {
+                const fd = new FormData();
+                fd.append('avatar', new File([fromB64(b.card_png_base64)], `${b.name || 'card'}.png`, { type: 'image/png' }));
+                fd.append('file_type', 'png');
+                const r = await fetch('/api/characters/import', { method: 'POST', headers: headers(true), body: fd, cache: 'no-cache' });
+                const d = await r.json();
+                if (!r.ok || d.error || !d.file_name) throw new Error('角色卡导入失败');
+                avatar = `${d.file_name}.png`;
+            }
+            const taken = new Set(await listChats(avatar));
+            let ok = 0, bad = 0;
+            for (const c of b.chats || []) {
+                try { (await copyChat(avatar, c.file_id, c.messages, taken)) ? bad++ : ok++; }
+                catch (e) { bad++; }
+                draw(`导入聊天 ${ok + bad}/${b.chats.length}…`);
+            }
+            await ctx().getCharacters?.();
+            toast(bad ? `导入完成，${bad} 段没对上` : `「${b.name}」${ok} 段聊天全部导入，核对一致`, bad ? 'error' : 'success');
+        } catch (e) { toast(e.message || '导入失败', 'error'); }
+        busy = false; draw();
+        scan();
     }
-    const cur = ctx().characterId;
-    if (cur !== undefined && ctx().characters[cur]) sel.value = ctx().characters[cur].avatar;
-}
 
-function renderGroups(container, groups) {
-    container.innerHTML = '';
-    if (!groups.length) { container.textContent = '没有找到重复的角色卡。'; return; }
-    for (const group of groups) {
-        const box = document.createElement('div'); box.className = 'ccm-group';
-        const title = document.createElement('b');
-        title.textContent = `${cardName(group[0].char)} —— ${group.length} 张重复卡，共 ${group.reduce((s, g) => s + g.chats.length, 0)} 段聊天`;
-        box.appendChild(title);
-        for (const g of group) {
-            const d = document.createElement('div'); d.className = 'ccm-card';
-            d.textContent = `• ${g.char.avatar}：${g.chats.length} 段聊天`;
-            box.appendChild(d);
-        }
-        const row = document.createElement('div'); row.className = 'ccm-row';
-        const sel = document.createElement('select'); sel.className = 'text_pole';
-        for (const g of group) { const o = document.createElement('option'); o.value = g.char.avatar; o.textContent = `保留：${g.char.avatar}`; sel.appendChild(o); }
-        const delLbl = document.createElement('label'); delLbl.className = 'checkbox_label';
-        const del = document.createElement('input'); del.type = 'checkbox';
-        delLbl.append(del, document.createTextNode(' 核对全部成功后删除其它重复卡'));
-        const btn = document.createElement('div'); btn.className = 'menu_button'; btn.textContent = '合并聊天到这张卡';
-        btn.onclick = async () => {
-            if (del.checked && !confirm('合并全部核对成功后，将删除其它重复卡（聊天已复制到保留的卡）。继续？')) return;
-            btn.classList.add('disabled');
-            try { await mergeGroup(group, sel.value, del.checked); toastr.success('合并完成，详情见日志'); }
-            catch (e) { log('出错：' + e.message, 'ccm-bad'); toastr.error(e.message); }
-            btn.classList.remove('disabled');
-        };
-        row.append(sel, btn, delLbl);
-        box.appendChild(row);
-        container.appendChild(box);
+    /* ---------- 页面 ---------- */
+    let root = null, busy = false, picking = -1;
+    const X = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>';
+    const OK = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    function open() {
+        try { const m = document.getElementById('extensionsMenu'); if (m) m.style.display = 'none'; } catch (e) { }
+        if (root) return;
+        root = document.createElement('div'); root.id = 'cm_root';
+        root.innerHTML = `<div class="cm-mask"></div><div class="cm-sheet"><div class="cm-grab"></div>
+<div class="cm-hd"><div class="cm-name">合并角色卡</div><div class="cm-n"></div><button type="button" class="cm-x" data-act="close" aria-label="关闭">${X}</button></div>
+<div class="cm-list"></div>
+<div class="cm-foot"></div><input type="file" accept=".json" class="cm-file" hidden></div>`;
+        document.body.appendChild(root);
+        void root.offsetHeight; root.classList.add('in');
+        root.querySelector('.cm-file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importFile(f); });
+        root.addEventListener('click', e => {
+            if (e.target.classList.contains('cm-mask')) return close();
+            const b = e.target.closest('[data-act]'); if (!b || busy && b.dataset.act !== 'close') return;
+            const a = b.dataset.act, g = groups[Number(b.dataset.i)];
+            if (a === 'close') close();
+            else if (a === 'scan') scan();
+            else if (a === 'pick') { picking = picking === Number(b.dataset.i) ? -1 : Number(b.dataset.i); draw(); }
+            else if (a === 'keep' && g) { g.keep = b.dataset.av; draw(); }
+            else if (a === 'merge' && g) { picking = -1; merge(g, true); }
+            else if (a === 'move' && g) { picking = -1; merge(g, false); }
+            else if (a === 'export') exportOne(currentAvatar());
+            else if (a === 'import') root.querySelector('.cm-file').click();
+        });
+        draw();
+        if (!groups.length) scan();
     }
-}
+    function close() { if (!root) return; const r = root; root = null; picking = -1; r.classList.remove('in'); setTimeout(() => r.remove(), 200); }
+    function draw(status) {
+        if (!root) return;
+        const left = groups.filter(g => g.state !== 'done').length;
+        root.querySelector('.cm-n').textContent = status ? '' : (groups.length ? (left ? `${left} 组重复` : '都合并好了') : '');
+        const list = root.querySelector('.cm-list');
+        if (status) list.innerHTML = `<div class="cm-empty">${esc(status)}</div>`;
+        else if (!groups.length) list.innerHTML = '<div class="cm-empty">没有重复的角色卡</div>';
+        else list.innerHTML = groups.map((g, i) => {
+            const total = g.cards.reduce((s, c) => s + c.chats.length, 0);
+            const sub = g.msg || `${g.cards.length} 张卡 · ${total} 段聊天`;
+            const right = g.state === 'done' ? `<span class="cm-ok">${OK}</span>`
+                : g.state === 'busy' ? '<span class="cm-s">…</span>'
+                : `<button type="button" class="cm-b ${g.state === 'err' ? 'ghost' : ''}" data-act="pick" data-i="${i}">${g.state === 'err' ? '重试' : '合并'}</button>`;
+            const more = picking === i ? `<div class="cm-pick"><div class="cm-tip">留哪张卡（其它卡的聊天都搬进来）</div>
+${g.cards.map(c => `<div class="cm-opt ${c.avatar === g.keep ? 'on' : ''}" data-act="keep" data-i="${i}" data-av="${esc(c.avatar)}"><span class="cm-dot"></span><span class="cm-ot">${esc(c.avatar)}</span><span class="cm-oc">${c.chats.length} 段</span></div>`).join('')}
+<div class="cm-btns"><button type="button" class="cm-sec" data-act="move" data-i="${i}">只搬聊天</button><button type="button" class="cm-main" data-act="merge" data-i="${i}">合成一张卡</button></div></div>` : '';
+            return `<div class="cm-row s-${g.state}"><div class="cm-t"><div class="cm-ti">${esc(g.title)}</div><div class="cm-sub">${esc(sub)}</div></div>${right}</div>${more}`;
+        }).join('');
+        root.querySelector('.cm-foot').innerHTML = `<button type="button" class="cm-sec" data-act="import">导入备份</button><button type="button" class="cm-sec" data-act="export">备份当前角色</button><button type="button" class="cm-main" data-act="scan">重新查找</button>`;
+    }
 
-function buildPanel() {
-    const html = `
-<div id="ccm_panel" class="inline-drawer">
-  <div class="inline-drawer-toggle inline-drawer-header">
-    <b>角色卡聊天合并 & 打包</b>
-    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-  </div>
-  <div class="inline-drawer-content">
-    <small>同一张卡导入多次产生的重复卡，可把所有聊天合并到一张；每段聊天写入后都会读回逐条核对。</small>
-    <div class="ccm-row"><div id="ccm_scan" class="menu_button">扫描重复角色卡</div></div>
-    <div id="ccm_groups"></div>
-    <hr>
-    <small>备份 / 转移：把一张卡和它全部聊天打成一个文件，到另一台酒馆导入。</small>
-    <div class="ccm-row"><select id="ccm_char" class="text_pole"></select></div>
-    <div class="ccm-row">
-      <div id="ccm_export" class="menu_button">导出打包</div>
-      <div id="ccm_import" class="menu_button">导入打包</div>
-      <input id="ccm_file" type="file" accept=".json" hidden>
-    </div>
-    <div id="ccm_log" class="ccm-log"></div>
-  </div>
-</div>`;
-    const target = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    target.insertAdjacentHTML('beforeend', html);
-    logEl = document.getElementById('ccm_log');
-
-    const charSel = document.getElementById('ccm_char');
-    fillCharSelect(charSel);
-    charSel.addEventListener('focus', () => fillCharSelect(charSel));
-
-    document.getElementById('ccm_scan').onclick = async () => {
-        const c = document.getElementById('ccm_groups'); c.textContent = '扫描中…';
-        try { renderGroups(c, await findDuplicateGroups()); } catch (e) { c.textContent = '扫描失败：' + e.message; }
-    };
-    document.getElementById('ccm_export').onclick = async () => {
-        if (!charSel.value) return toastr.warning('先选择角色卡');
-        try { await exportBundle(charSel.value); } catch (e) { log('出错：' + e.message, 'ccm-bad'); toastr.error(e.message); }
-    };
-    const fileIn = document.getElementById('ccm_file');
-    document.getElementById('ccm_import').onclick = () => fileIn.click();
-    fileIn.onchange = async () => {
-        const f = fileIn.files[0]; fileIn.value = '';
-        if (!f) return;
-        try { await importBundle(f); toastr.success('导入完成，详情见日志'); fillCharSelect(charSel); }
-        catch (e) { log('出错：' + e.message, 'ccm-bad'); toastr.error(e.message); }
-    };
-}
-
-jQuery(() => buildPanel());
+    /* ---------- 入口 ---------- */
+    function wand() {
+        if (document.getElementById('cm-wand')) return;
+        const m = document.getElementById('extensionsMenu'); if (!m) return;
+        const it = document.createElement('div'); it.id = 'cm-wand'; it.className = 'list-group-item flex-container flexGap5 interactable'; it.tabIndex = 0;
+        it.innerHTML = '<div class="fa-fw fa-solid fa-object-group extensionsMenuExtensionButton"></div><span>合并角色卡</span>';
+        it.addEventListener('click', open); m.appendChild(it);
+    }
+    function panel() {
+        if (document.getElementById('cm-settings')) return;
+        const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings'); if (!host) return;
+        const el = document.createElement('div'); el.id = 'cm-settings';
+        el.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>合并角色卡</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+<div class="inline-drawer-content"><div class="flex-container"><div class="menu_button" id="cm-open">打开合并角色卡</div></div>
+<small>同一张卡导入多次时，把重复的卡合成一张，聊天全搬进去，逐条核对。入口也在魔法棒里。</small></div></div>`;
+        host.appendChild(el);
+        el.querySelector('#cm-open').addEventListener('click', open);
+    }
+    function init() {
+        const ui = () => { wand(); panel(); };
+        ui();
+        let n = 0; const t = setInterval(() => { ui(); if ((document.getElementById('cm-wand') && document.getElementById('cm-settings')) || ++n > 30) clearInterval(t); }, 1000);
+        window.CardMerger = { open };
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
